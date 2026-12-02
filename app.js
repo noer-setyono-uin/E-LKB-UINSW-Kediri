@@ -505,6 +505,48 @@ function stopRecording() {
   $('micStatus').textContent = '';
 }
 
+// ----- progres AI: tampilkan model Gemini yang sedang dipakai di spinner -----
+function newReqId() {
+  return Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+}
+/** Ambil progres ringan tanpa memicu penanganan error/sesi (gagal = diabaikan). */
+async function fetchAiProgress(id) {
+  try {
+    const res = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ appToken: APP_API_TOKEN, token, action: 'getAiProgress', payload: { id } })
+    });
+    const json = await res.json();
+    return json && json.ok ? json.data : null;
+  } catch (e) {
+    return null;
+  }
+}
+function progressText(pr) {
+  if (!pr || pr.state === 'done' || pr.state === 'failed') return '';
+  let t = '';
+  if (pr.prev) t += pr.prev.model + ' ' + pr.prev.reason + ' → beralih model\n';
+  t += 'Model: ' + pr.model + ' (' + pr.step + '/' + pr.total + ')';
+  return t;
+}
+/** Polling tiap ±1,2 dtk selama spinner tampil; mengembalikan fungsi untuk menghentikannya. */
+function startAiProgress(id) {
+  let stopped = false, busy = false;
+  const tick = async () => {
+    if (stopped || busy) return;
+    busy = true;
+    const pr = await fetchAiProgress(id);
+    busy = false;
+    if (stopped) return;
+    const text = progressText(pr);
+    const box = window.Swal && Swal.isVisible() ? Swal.getHtmlContainer() : null;
+    if (box && text) { box.style.whiteSpace = 'pre-line'; box.textContent = text; }
+  };
+  const timer = setInterval(tick, 1200);
+  return () => { stopped = true; clearInterval(timer); };
+}
+
 async function saveActivities() {
   const tanggal = $('tanggalInput').value;
   const narasi = $('narasiInput').value.trim();
@@ -515,15 +557,21 @@ async function saveActivities() {
 
   if (!(await confirmHolidayIfNeeded(tanggal))) return;
 
-  showLoading('Memproses dengan AI...', 'Gemini sedang memecah cerita Anda menjadi baris laporan.');
+  const reqId = newReqId();
+  showLoading('Memproses dengan AI...', 'Menghubungi Gemini...');
+  const stopProgress = startAiProgress(reqId);
   try {
-    const saved = await api('saveLog', { tanggal, narasi });
+    const res = await api('saveLog', { tanggal, narasi, reqId });
+    stopProgress();
     hideLoading();
+    const saved = Array.isArray(res) ? res : (res.entries || []);
+    const modelInfo = !Array.isArray(res) && res.model ? ' · model: ' + res.model : '';
     $('narasiInput').value = '';
     transcriptBase = '';
-    toast(saved.length + ' kegiatan tersimpan');
+    toast(saved.length + ' kegiatan tersimpan' + modelInfo);
     loadToday();
   } catch (err) {
+    stopProgress();
     hideLoading();
     if (err.code === 'NO_KEY') profile.hasGeminiKey = false;
     await showError('Gagal memproses', err);
